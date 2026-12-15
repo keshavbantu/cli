@@ -1231,6 +1231,7 @@ type PAMSessionCredentials struct {
 	PrivateKey            string            `json:"privateKey,omitempty"`
 	Certificate           string            `json:"certificate,omitempty"`
 	Url                   string            `json:"url,omitempty"`
+	AllowedHosts          []string          `json:"allowedHosts,omitempty"`
 	ServiceAccountToken   string            `json:"serviceAccountToken,omitempty"`
 	ServiceAccountName    string            `json:"serviceAccountName,omitempty"`
 	Namespace             string            `json:"namespace,omitempty"`

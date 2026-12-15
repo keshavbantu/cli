@@ -30,6 +30,7 @@ import (
 	"github.com/Infisical/infisical-merge/packages/pam/handlers/redis"
 	"github.com/Infisical/infisical-merge/packages/pam/handlers/snowflake"
 	"github.com/Infisical/infisical-merge/packages/pam/handlers/ssh"
+	"github.com/Infisical/infisical-merge/packages/pam/handlers/webapp"
 	"github.com/Infisical/infisical-merge/packages/pam/session"
 	"github.com/Infisical/infisical-merge/packages/pam/session/masking"
 	"github.com/Infisical/infisical-merge/packages/util"
@@ -78,6 +79,9 @@ func GetSupportedResourceTypes() []string {
 	// session at connect time with ErrRdpUnavailable.
 	if rdp.IsSupported() {
 		types = append(types, session.ResourceTypeWindows)
+	}
+	if webapp.IsSupported() {
+		types = append(types, session.ResourceTypeWebApp)
 	}
 	return types
 }
@@ -599,6 +603,16 @@ func HandlePAMProxy(ctx context.Context, conn *tls.Conn, pamConfig *GatewayPAMCo
 			return proxy.HandleConnectionRDCleanPath(ctx, handlerConn)
 		}
 		return proxy.HandleConnection(ctx, handlerConn)
+	case session.ResourceTypeWebApp:
+		log.Info().Str("sessionId", pamConfig.SessionId).Msg("Starting web app PAM proxy")
+		return webapp.NewProxy(webapp.Config{
+			URL:          credentials.Url,
+			AllowedHosts: credentials.AllowedHosts,
+			Username:     credentials.Username,
+			Password:     credentials.Password,
+			SessionID:    pamConfig.SessionId,
+			Logger:       sessionLogger,
+		}).HandleConnection(ctx, handlerConn)
 	case session.ResourceTypeGcpServiceAccount:
 		gcpConfig := gcp.GCPProxyConfig{
 			Token:         credentials.Token,

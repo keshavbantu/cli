@@ -19,6 +19,7 @@ func TestReadInput_AcceptsContractMessages(t *testing.T) {
 		`{"type":"mouse","action":"down","x":0,"y":800,"button":"left","modifiers":15}`,
 		`{"type":"scroll","x":1280,"y":0,"deltaX":0,"deltaY":-120}`,
 		`{"type":"key","action":"up","key":"a","code":"KeyA","keyCode":65,"text":"a","modifiers":0}`,
+		`{"type":"navigate","action":"back"}`,
 	} {
 		if _, err := readInput(bytes.NewReader(encodeInput(messageInput, body))); err != nil {
 			t.Errorf("%s: %v", body, err)
@@ -38,6 +39,7 @@ func TestReadInput_RejectsEverythingElse(t *testing.T) {
 		"negative position":  encodeInput(messageInput, `{"type":"mouse","action":"move","x":-1,"y":1,"button":"left"}`),
 		"off the page":       encodeInput(messageInput, `{"type":"scroll","x":1,"y":801}`),
 		"unknown button":     encodeInput(messageInput, `{"type":"mouse","action":"down","x":1,"y":1,"button":"back"}`),
+		"unknown navigation": encodeInput(messageInput, `{"type":"navigate","action":"https://example.com"}`),
 		"bad modifiers":      encodeInput(messageInput, `{"type":"key","action":"down","key":"a","modifiers":16}`),
 		"gateway's own type": encodeInput(messageFrame, `{}`),
 		"over 4 KB":          encodeInput(messageInput, `{"type":"key","action":"down","key":"`+strings.Repeat("a", maxInputBody)+`"}`),

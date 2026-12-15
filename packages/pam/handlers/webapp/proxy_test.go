@@ -101,7 +101,7 @@ func newTestApp(t *testing.T) *testApp {
 			if r.FormValue("u") == testUser && r.FormValue("p") == testPassword {
 				http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok", Path: "/"})
 			}
-			http.Redirect(w, r, "/", http.StatusSeeOther)
+			http.Redirect(w, r, "/?signed-in", http.StatusSeeOther)
 		case "/report":
 			body, _ := io.ReadAll(r.Body)
 			a.mu.Lock()
@@ -182,6 +182,7 @@ type testTab struct {
 	frames [][]byte
 	ready  bool
 	ended  string
+	page   string
 	raw    bytes.Buffer
 }
 
@@ -241,6 +242,8 @@ func (tab *testTab) read() {
 			_ = json.Unmarshal(body, &control)
 			if control["type"] == "ready" {
 				tab.ready = true
+			} else if control["type"] == "page" {
+				tab.page, _ = control["url"].(string)
 			} else if reason, ok := control["reason"].(string); ok {
 				tab.ended = reason
 			}
@@ -410,6 +413,37 @@ func TestSession_CannotReachOtherSites(t *testing.T) {
 				t.Errorf("session ended: %s", ended)
 			}
 		})
+	}
+}
+
+func TestSession_LeavesABlockedPageWithoutDisconnecting(t *testing.T) {
+	app := newTestApp(t)
+	tab := openTab(t, app, nil)
+	onPage := func(address string) {
+		t.Helper()
+		tab.waitFor(address, func() bool { tab.mu.Lock(); defer tab.mu.Unlock(); return tab.page == address })
+	}
+	tab.waitReady()
+	onPage(app.URL + "/?signed-in")
+	for _, action := range []string{"back", "home"} {
+		tab.click(60, 235)
+		onPage(app.other.URL + "/link")
+		tab.send(`{"type":"navigate","action":"%s"}`, action)
+		onPage(app.URL + "/?signed-in")
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	tab.send(`{"type":"navigate","action":"back"}`)
+	onPage(app.other.URL + "/link")
+	tab.send(`{"type":"navigate","action":"back"}`)
+	onPage(app.URL + "/?signed-in")
+	tab.send(`{"type":"navigate","action":"back"}`)
+	time.Sleep(700 * time.Millisecond)
+	onPage(app.URL + "/?signed-in")
+	tab.click(60, 175)
+	onPage(app.URL + "/secret")
+	if len(app.otherHits) != 0 {
+		t.Errorf("reached %v", app.otherHits)
 	}
 }
 

@@ -54,6 +54,11 @@ type navigationEvent struct {
 	URL string `json:"url"`
 }
 
+type navigateEvent struct {
+	eventHeader
+	Action string `json:"action"`
+}
+
 type stampedEvent interface{ stamp(elapsed time.Duration) }
 
 type recorder struct {

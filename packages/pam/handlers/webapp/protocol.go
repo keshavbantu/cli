@@ -90,6 +90,11 @@ func (m inputMessage) validate() error {
 			return fmt.Errorf("%w: unknown key action", errInvalidInput)
 		}
 		return nil
+	case "navigate":
+		if m.Action != "back" && m.Action != "forward" && m.Action != "reload" && m.Action != "home" {
+			return fmt.Errorf("%w: unknown navigation", errInvalidInput)
+		}
+		return nil
 	default:
 		return fmt.Errorf("%w: unknown type", errInvalidInput)
 	}

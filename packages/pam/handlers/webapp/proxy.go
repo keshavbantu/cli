@@ -193,6 +193,10 @@ type stream struct {
 	browser  context.Context
 	conn     net.Conn
 	recorder *recorder
+	// The page the session started on, after signing in. Home opens it and back stops there, so
+	// neither lands on the login form.
+	home       string
+	firstEntry int64
 
 	maskedUp     map[string]bool
 	pressed      input.MouseButton
@@ -219,10 +223,18 @@ func (s *stream) start(errs chan<- error) error {
 	if err != nil {
 		return err
 	}
-	if err := s.record(&navigationEvent{eventHeader{Type: "navigation"}, location}); err != nil {
+	s.home = location
+	history, err := chromedp.Call(s.browser, page.GetNavigationHistory, cdp.Empty{})
+	if err != nil {
 		return err
 	}
+	if i := int(history.CurrentIndex); i >= 0 && i < len(history.Entries) {
+		s.firstEntry = history.Entries[i].ID
+	}
 	if err := sendControl(s.conn, map[string]any{"type": "ready", "width": pageWidth, "height": pageHeight}); err != nil {
+		return err
+	}
+	if err := s.visited(location); err != nil {
 		return err
 	}
 
@@ -238,7 +250,7 @@ func (s *stream) start(errs chan<- error) error {
 			if event.Frame.UnreachableURL != "" {
 				address = event.Frame.UnreachableURL
 			}
-			if err := s.record(&navigationEvent{eventHeader{Type: "navigation"}, address}); err != nil {
+			if err := s.visited(address); err != nil {
 				errs <- err
 				return
 			}
@@ -253,7 +265,7 @@ func (s *stream) start(errs chan<- error) error {
 			if event.FrameID != main {
 				continue
 			}
-			if err := s.record(&navigationEvent{eventHeader{Type: "navigation"}, event.URL}); err != nil {
+			if err := s.visited(event.URL); err != nil {
 				errs <- err
 				return
 			}
@@ -298,6 +310,13 @@ func (s *stream) start(errs chan<- error) error {
 	return err
 }
 
+func (s *stream) visited(address string) error {
+	if err := s.record(&navigationEvent{eventHeader{Type: "navigation"}, address}); err != nil {
+		return err
+	}
+	return sendControl(s.conn, map[string]any{"type": "page", "url": address})
+}
+
 func (s *stream) sendFrame(jpeg []byte) error {
 	if err := s.record(&frameEvent{eventHeader{Type: "frame"}, jpeg}); err != nil {
 		return err
@@ -331,8 +350,40 @@ func (s *stream) handleInput(m inputMessage) error {
 		}
 		_, err := chromedp.Call(s.browser, dispatchWheel, wheelParams{Type: "mouseWheel", X: m.X, Y: m.Y, DeltaX: m.DeltaX, DeltaY: m.DeltaY})
 		return err
+	case "navigate":
+		if err := s.record(&navigateEvent{eventHeader{Type: "navigate"}, m.Action}); err != nil {
+			return err
+		}
+		// A slow site must not hold up the user's next input, and a failed load is shown by the page.
+		go s.navigate(m.Action)
+		return nil
 	default:
 		return s.key(m)
+	}
+}
+
+func (s *stream) navigate(action string) {
+	switch action {
+	case "home":
+		_, _ = chromedp.Call(s.browser, page.Navigate, page.NavigateParams{URL: s.home})
+	case "reload":
+		_, _ = chromedp.Call(s.browser, page.Reload, page.ReloadParams{})
+	default:
+		history, err := chromedp.Call(s.browser, page.GetNavigationHistory, cdp.Empty{})
+		if err != nil {
+			return
+		}
+		next := int(history.CurrentIndex) + 1
+		if action == "back" {
+			next = int(history.CurrentIndex) - 1
+			if history.Entries[history.CurrentIndex].ID == s.firstEntry {
+				return
+			}
+		}
+		if next < 0 || next >= len(history.Entries) {
+			return
+		}
+		_, _ = chromedp.Call(s.browser, page.NavigateToHistoryEntry, page.NavigateToHistoryEntryParams{EntryID: history.Entries[next].ID})
 	}
 }
 

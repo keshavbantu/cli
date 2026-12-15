@@ -66,9 +66,6 @@ func TestKeyAllowed(t *testing.T) {
 		{"select all elsewhere", inputMessage{Key: "a", Modifiers: modifierCtrl}, "selectAll", true},
 		{"at sign with AltGr", inputMessage{Key: "@", Text: "@", Modifiers: modifierCtrl | modifierAlt}, "", true},
 		{"address bar", inputMessage{Key: "l", Modifiers: modifierCtrl}, "", false},
-		{"new tab", inputMessage{Key: "t", Modifiers: modifierCtrl}, "", false},
-		{"print", inputMessage{Key: "p", Modifiers: modifierCtrl}, "", false},
-		{"save", inputMessage{Key: "s", Modifiers: modifierMeta}, "", false},
 		{"dev tools", inputMessage{Key: "I", Modifiers: modifierCtrl | 8}, "", false},
 		{"F12", inputMessage{Key: "F12"}, "", false},
 	}

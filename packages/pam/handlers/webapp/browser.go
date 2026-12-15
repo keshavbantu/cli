@@ -3,12 +3,12 @@ package webapp
 import (
 	"context"
 	"fmt"
+	"iter"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
@@ -57,9 +57,9 @@ func IsSupported() bool {
 }
 
 type remoteBrowser struct {
-	ctx    context.Context
-	gone   <-chan struct{}
-	closed func()
+	ctx   context.Context
+	gone  <-chan struct{}
+	close func()
 }
 
 func startBrowser(egressAddress string) (*remoteBrowser, error) {
@@ -93,7 +93,7 @@ func startBrowser(egressAddress string) (*remoteBrowser, error) {
 	)
 	allocatorCtx, cancelAllocator := chromedp.NewExecAllocator(context.Background(), options...)
 	ctx, cancel := chromedp.NewContext(allocatorCtx)
-	b := &remoteBrowser{ctx: ctx, closed: func() {
+	b := &remoteBrowser{ctx: ctx, close: func() {
 		closeCtx, done := context.WithTimeout(ctx, browserCloseTimeout)
 		_ = chromedp.Cancel(closeCtx)
 		done()
@@ -105,7 +105,7 @@ func startBrowser(egressAddress string) (*remoteBrowser, error) {
 	}}
 
 	if err := b.prepare(); err != nil {
-		b.closed()
+		b.close()
 		return nil, fmt.Errorf("failed to start Chromium: %w", err)
 	}
 	return b, nil
@@ -150,28 +150,27 @@ func (b *remoteBrowser) prepare() error {
 }
 
 // Closing the page, the page crashing and the whole browser dying are each reported differently.
-func (b *remoteBrowser) watch(detached <-chan struct{}, crashes func(func(inspector.EventTargetCrashed, error) bool)) {
-	gone := make(chan struct{})
-	b.gone = gone
-	var once sync.Once
+func (b *remoteBrowser) watch(detached <-chan struct{}, crashes iter.Seq2[inspector.EventTargetCrashed, error]) {
+	gone, stop := context.WithCancel(b.ctx)
+	b.gone = gone.Done()
 	go func() {
 		for range crashes {
 			break
 		}
-		once.Do(func() { close(gone) })
+		stop()
 	}()
 	go func() {
 		select {
 		case <-detached:
-		case <-b.ctx.Done():
+		case <-gone.Done():
 		}
-		once.Do(func() { close(gone) })
+		stop()
 	}()
 }
 
 // A dialog blocks the page until it is answered and never shows up in the stream. Confirmations
 // are declined, because the user can't see what they would be agreeing to.
-func (b *remoteBrowser) answerDialogs(dialogs func(func(page.EventJavascriptDialogOpening, error) bool)) {
+func (b *remoteBrowser) answerDialogs(dialogs iter.Seq2[page.EventJavascriptDialogOpening, error]) {
 	for dialog, err := range dialogs {
 		if err != nil {
 			return
@@ -182,7 +181,7 @@ func (b *remoteBrowser) answerDialogs(dialogs func(func(page.EventJavascriptDial
 }
 
 // Only the main tab is streamed and recorded, so a page that opens another one is moved into it.
-func (b *remoteBrowser) foldPopups(targets func(func(target.EventTargetCreated, error) bool)) {
+func (b *remoteBrowser) foldPopups(targets iter.Seq2[target.EventTargetCreated, error]) {
 	main := chromedp.FromContext(b.ctx).Target.TargetID
 	for created, err := range targets {
 		if err != nil {

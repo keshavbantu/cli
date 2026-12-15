@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
+	"fmt"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -61,18 +61,14 @@ type loginState struct {
 }
 
 func call[T any](ctx context.Context, function string, args ...any) (T, error) {
-	encoded := make([]string, len(args))
-	for i, arg := range args {
-		raw, err := json.Marshal(arg)
-		if err != nil {
-			var zero T
-			return zero, err
-		}
-		encoded[i] = string(raw)
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		var zero T
+		return zero, err
 	}
 	callCtx, cancel := context.WithTimeout(ctx, evaluateTimeout)
 	defer cancel()
-	return chromedp.Run(callCtx, chromedp.Evaluate[T]("("+function+")("+strings.Join(encoded, ",")+")"))
+	return chromedp.Run(callCtx, chromedp.Evaluate[T](fmt.Sprintf("(%s).apply(null, %s)", function, encoded)))
 }
 
 // poll retries through errors, since a page that is navigating fails calls until the next one loads.
@@ -117,12 +113,10 @@ func signIn(ctx context.Context, address, username, password string) error {
 	}
 	// Frameworks enable the submit button only after they have seen the new values.
 	time.Sleep(loginPollInterval)
+	// The page can start leaving before it answers, so only the state it ends up in is checked.
 	submitted, err := call[bool](ctx, submitLoginJS)
 	if err == nil && !submitted {
-		err = chromedp.Do(ctx, chromedp.KeyEvent(kb.Enter))
-	}
-	if err != nil && ctx.Err() != nil {
-		return ctx.Err()
+		_ = chromedp.Do(ctx, chromedp.KeyEvent(kb.Enter))
 	}
 
 	signedIn, rejected := 0, 0

@@ -15,10 +15,7 @@ import (
 	"golang.org/x/net/idna"
 )
 
-const (
-	egressDialTimeout = 15 * time.Second
-	maxBlockedLogged  = 100
-)
+const egressDialTimeout = 15 * time.Second
 
 // egressProxy is the only way out for one session's Chromium. The gateway can reach the whole
 // private network, so the page must not be able to reach it through the browser.
@@ -28,9 +25,7 @@ type egressProxy struct {
 	listener  net.Listener
 	server    *http.Server
 	forward   *httputil.ReverseProxy
-
-	mu      sync.Mutex
-	blocked map[string]bool
+	blocked   sync.Map
 }
 
 func startEgressProxy(sessionID string, target *url.URL, extraHosts []string) (*egressProxy, error) {
@@ -50,7 +45,6 @@ func startEgressProxy(sessionID string, target *url.URL, extraHosts []string) (*
 		sessionID: sessionID,
 		allowed:   allowed,
 		listener:  listener,
-		blocked:   map[string]bool{},
 		forward: &httputil.ReverseProxy{
 			Rewrite: func(r *httputil.ProxyRequest) { r.Out.Host = r.In.URL.Host },
 			Transport: &http.Transport{
@@ -87,7 +81,9 @@ func (p *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	normalized, err := normalizeHostPort(hostPort)
 	if err != nil || !p.allowed[normalized] {
-		p.logBlocked(hostPort)
+		if _, logged := p.blocked.LoadOrStore(hostPort, true); !logged {
+			log.Info().Str("sessionId", p.sessionID).Str("destination", hostPort).Msg("Blocked web app session from reaching a site that is not allowed")
+		}
 		http.Error(w, "This site is not allowed in this session.", http.StatusForbidden)
 		return
 	}
@@ -98,16 +94,6 @@ func (p *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.forward.ServeHTTP(w, r)
 }
 
-func (p *egressProxy) logBlocked(destination string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.blocked[destination] || len(p.blocked) >= maxBlockedLogged {
-		return
-	}
-	p.blocked[destination] = true
-	log.Info().Str("sessionId", p.sessionID).Str("destination", destination).Msg("Blocked web app session from reaching a site that is not allowed")
-}
-
 func (p *egressProxy) tunnel(w http.ResponseWriter, hostPort string) {
 	upstream, err := net.DialTimeout("tcp", hostPort, egressDialTimeout)
 	if err != nil {
@@ -115,12 +101,7 @@ func (p *egressProxy) tunnel(w http.ResponseWriter, hostPort string) {
 		return
 	}
 	defer upstream.Close()
-	hijacker, ok := w.(http.Hijacker)
-	if !ok {
-		http.Error(w, "Not supported.", http.StatusInternalServerError)
-		return
-	}
-	client, buffered, err := hijacker.Hijack()
+	client, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		return
 	}

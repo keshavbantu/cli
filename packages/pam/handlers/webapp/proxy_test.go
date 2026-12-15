@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,7 +36,7 @@ const appPage = `<!doctype html><style>body{margin:0;height:3000px}#box{position
 button,input,a{position:absolute;left:40px;width:160px;height:30px}</style>
 <button id=toggle style="top:40px">Toggle</button><form onsubmit="report('submitted');return false"><input id=text style="top:100px"></form><a style="top:160px" href="/secret">secret</a>
 <a style="top:220px" href="%[1]s/link">link</a><a style="top:260px" href="/redirect">redirect</a>
-<button style="top:300px" onclick="fetch('%[1]s/fetch',{mode:'no-cors'}).catch(()=>{})">fetch</button>
+<button style="top:300px" onclick="fetch('%[1]s/fetch',{mode:'no-cors'}).finally(()=>report('fetched'))">fetch</button>
 <a style="top:340px" href="/popup" target=_blank>popup</a><button style="top:380px" onclick="alert('hi');report('alerted')">alert</button>
 <a style="top:420px" href="/download">download</a><a style="top:460px" href="/busy">busy</a>
 <button style="top:500px" onclick="report(confirm('sure?')?'confirmed':'declined')">confirm</button>
@@ -59,12 +60,7 @@ type testApp struct {
 func (a *testApp) reported(value string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, r := range a.reports {
-		if r == value {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(a.reports, value)
 }
 
 func newTestApp(t *testing.T) *testApp {
@@ -274,6 +270,11 @@ func (tab *testTab) waitReady() {
 	tab.waitFor("the first frame", func() bool { n, ready, _ := tab.state(); return ready && n > 0 })
 }
 
+func (tab *testTab) waitPage(address string) {
+	tab.t.Helper()
+	tab.waitFor(address, func() bool { tab.mu.Lock(); defer tab.mu.Unlock(); return tab.page == address })
+}
+
 func (tab *testTab) waitEnded(contains string) {
 	tab.t.Helper()
 	tab.waitFor("the session to end", func() bool { _, _, ended := tab.state(); return ended != "" })
@@ -311,12 +312,12 @@ func decode(t *testing.T, frame []byte) image.Image {
 	return img
 }
 
-func (tab *testTab) boxIsBlue() bool {
+func (tab *testTab) colorAt(x, y int) (r, g, b uint32) {
 	tab.mu.Lock()
 	frame := tab.frames[len(tab.frames)-1]
 	tab.mu.Unlock()
-	r, _, b, _ := decode(tab.t, frame).At(1250, 50).RGBA()
-	return b > r
+	r, g, b, _ = decode(tab.t, frame).At(x, y).RGBA()
+	return r, g, b
 }
 
 func TestSession_LogsInThenStreamsRecordsAndTakesInput(t *testing.T) {
@@ -332,7 +333,7 @@ func TestSession_LogsInThenStreamsRecordsAndTakesInput(t *testing.T) {
 	}
 	tab.waitFor("seven clicks", func() bool { return app.reported("clicks=7") })
 	time.Sleep(500 * time.Millisecond)
-	if !tab.boxIsBlue() {
+	if r, _, b := tab.colorAt(1250, 50); b <= r {
 		t.Error("the last frame is older than the page")
 	}
 
@@ -399,64 +400,46 @@ func TestSession_OpensWithoutLoginWhenNoPasswordIsSaved(t *testing.T) {
 }
 
 func TestSession_CannotReachOtherSites(t *testing.T) {
-	for name, y := range map[string]int{"link": 235, "redirect": 275, "fetch": 315} {
-		t.Run(name, func(t *testing.T) {
-			app := newTestApp(t)
-			tab := openTab(t, app, nil)
-			tab.waitReady()
-			tab.click(60, y)
-			time.Sleep(1500 * time.Millisecond)
-			if len(app.otherHits) != 0 {
-				t.Errorf("reached %v", app.otherHits)
-			}
-			if _, _, ended := tab.state(); ended != "" {
-				t.Errorf("session ended: %s", ended)
-			}
-		})
+	app := newTestApp(t)
+	tab := openTab(t, app, nil)
+	tab.waitReady()
+	tab.click(60, 315)
+	tab.waitFor("fetch", func() bool { return app.reported("fetched") })
+	tab.click(100, 555)
+	tab.waitFor("WebRTC", func() bool { return app.reported("ice waited") })
+	tab.click(60, 275)
+	tab.waitPage(app.other.URL + "/redirected")
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if len(app.otherHits) != 0 || app.stunHits != 0 {
+		t.Errorf("reached %v, and %d WebRTC packets went around the proxy", app.otherHits, app.stunHits)
 	}
 }
 
 func TestSession_LeavesABlockedPageWithoutDisconnecting(t *testing.T) {
 	app := newTestApp(t)
 	tab := openTab(t, app, nil)
-	onPage := func(address string) {
-		t.Helper()
-		tab.waitFor(address, func() bool { tab.mu.Lock(); defer tab.mu.Unlock(); return tab.page == address })
-	}
 	tab.waitReady()
-	onPage(app.URL + "/?signed-in")
+	tab.waitPage(app.URL + "/?signed-in")
 	for _, action := range []string{"back", "home"} {
 		tab.click(60, 235)
-		onPage(app.other.URL + "/link")
+		tab.waitPage(app.other.URL + "/link")
 		tab.send(`{"type":"navigate","action":"%s"}`, action)
-		onPage(app.URL + "/?signed-in")
+		tab.waitPage(app.URL + "/?signed-in")
 		time.Sleep(300 * time.Millisecond)
 	}
 
 	tab.send(`{"type":"navigate","action":"back"}`)
-	onPage(app.other.URL + "/link")
+	tab.waitPage(app.other.URL + "/link")
 	tab.send(`{"type":"navigate","action":"back"}`)
-	onPage(app.URL + "/?signed-in")
+	tab.waitPage(app.URL + "/?signed-in")
 	tab.send(`{"type":"navigate","action":"back"}`)
 	time.Sleep(700 * time.Millisecond)
-	onPage(app.URL + "/?signed-in")
+	tab.waitPage(app.URL + "/?signed-in")
 	tab.click(60, 175)
-	onPage(app.URL + "/secret")
+	tab.waitPage(app.URL + "/secret")
 	if len(app.otherHits) != 0 {
 		t.Errorf("reached %v", app.otherHits)
-	}
-}
-
-func TestSession_WebRTCDoesNotBypassTheProxy(t *testing.T) {
-	app := newTestApp(t)
-	tab := openTab(t, app, nil)
-	tab.waitReady()
-	tab.click(100, 555)
-	tab.waitFor("WebRTC", func() bool { return app.reported("ice waited") })
-	app.mu.Lock()
-	defer app.mu.Unlock()
-	if app.stunHits != 0 {
-		t.Errorf("%d packets went around the proxy", app.stunHits)
 	}
 }
 
@@ -475,10 +458,7 @@ func TestSession_PageThingsThatCouldEscapeTheStream(t *testing.T) {
 
 	tab.click(60, 355)
 	tab.waitFor("the popup in the main view", func() bool {
-		tab.mu.Lock()
-		frame := tab.frames[len(tab.frames)-1]
-		tab.mu.Unlock()
-		r, g, b, _ := decode(t, frame).At(600, 600).RGBA()
+		r, g, b := tab.colorAt(600, 600)
 		return g > r+10000 && g > b+10000
 	})
 }

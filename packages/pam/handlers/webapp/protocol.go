@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 const (
@@ -67,42 +68,26 @@ func readInput(r io.Reader) (inputMessage, error) {
 	if err := json.Unmarshal(body, &message); err != nil {
 		return message, fmt.Errorf("%w: not valid JSON", errInvalidInput)
 	}
-	return message, message.validate()
+	if !message.valid() {
+		return message, fmt.Errorf("%w: unexpected fields", errInvalidInput)
+	}
+	return message, nil
 }
 
-func (m inputMessage) validate() error {
+func (m inputMessage) valid() bool {
 	if m.Modifiers < 0 || m.Modifiers > maxModifiers {
-		return fmt.Errorf("%w: modifiers out of range", errInvalidInput)
+		return false
 	}
+	onPage := m.X >= 0 && m.X <= pageWidth && m.Y >= 0 && m.Y <= pageHeight
 	switch m.Type {
 	case "mouse":
-		if m.Action != "down" && m.Action != "up" && m.Action != "move" {
-			return fmt.Errorf("%w: unknown mouse action", errInvalidInput)
-		}
-		if m.Button != "left" && m.Button != "middle" && m.Button != "right" {
-			return fmt.Errorf("%w: unknown mouse button", errInvalidInput)
-		}
-		return m.validatePosition()
+		return onPage && slices.Contains([]string{"down", "up", "move"}, m.Action) && slices.Contains([]string{"left", "middle", "right"}, m.Button)
 	case "scroll":
-		return m.validatePosition()
+		return onPage
 	case "key":
-		if m.Action != "down" && m.Action != "up" {
-			return fmt.Errorf("%w: unknown key action", errInvalidInput)
-		}
-		return nil
+		return m.Action == "down" || m.Action == "up"
 	case "navigate":
-		if m.Action != "back" && m.Action != "forward" && m.Action != "reload" && m.Action != "home" {
-			return fmt.Errorf("%w: unknown navigation", errInvalidInput)
-		}
-		return nil
-	default:
-		return fmt.Errorf("%w: unknown type", errInvalidInput)
+		return slices.Contains([]string{"back", "forward", "reload", "home"}, m.Action)
 	}
-}
-
-func (m inputMessage) validatePosition() error {
-	if m.X < 0 || m.X > pageWidth || m.Y < 0 || m.Y > pageHeight {
-		return fmt.Errorf("%w: position outside the page", errInvalidInput)
-	}
-	return nil
+	return false
 }

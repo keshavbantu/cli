@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"time"
@@ -124,7 +125,7 @@ func (p *Proxy) run(ctx context.Context, conn net.Conn, inputs <-chan inputMessa
 	if err != nil {
 		return fail("The gateway could not start a browser for this session.", err)
 	}
-	defer browser.closed()
+	defer browser.close()
 
 	// Calls must run on the browser's own context, so the session ending has to cancel that one too.
 	browserCtx, cancelBrowser := context.WithCancel(browser.ctx)
@@ -142,10 +143,6 @@ func (p *Proxy) run(ctx context.Context, conn net.Conn, inputs <-chan inputMessa
 		maskedUp: map[string]bool{},
 	}
 	errs := make(chan error, 4)
-	go func() {
-		<-browser.gone
-		errs <- errBrowserStopped
-	}()
 	if err := s.start(errs); err != nil {
 		return err
 	}
@@ -155,9 +152,11 @@ func (p *Proxy) run(ctx context.Context, conn net.Conn, inputs <-chan inputMessa
 	select {
 	case <-ctx.Done():
 		return context.Cause(ctx)
+	case <-browser.gone:
+		return errBrowserStopped
 	case err := <-errs:
 		// Losing the browser also breaks whatever was using it, and that error can arrive first.
-		if browser.ctx.Err() != nil && ctx.Err() == nil {
+		if browser.ctx.Err() != nil {
 			return errBrowserStopped
 		}
 		return err
@@ -205,11 +204,9 @@ type stream struct {
 	clicksInARow int64
 }
 
-var errNotRecorded = errors.New("failed to record the session")
-
 func (s *stream) record(event stampedEvent) error {
 	if err := s.recorder.record(event); err != nil {
-		return fail("The session ended because it could no longer be recorded.", fmt.Errorf("%w: %w", errNotRecorded, err))
+		return fail("The session ended because it could no longer be recorded.", fmt.Errorf("failed to record the session: %w", err))
 	}
 	return nil
 }
@@ -217,7 +214,6 @@ func (s *stream) record(event stampedEvent) error {
 func (s *stream) start(errs chan<- error) error {
 	navigations := chromedp.Events(s.browser, page.FrameNavigated)
 	inPage := chromedp.Events(s.browser, page.NavigatedWithinDocument)
-	frames := chromedp.Events(s.browser, page.ScreencastFrame)
 
 	location, err := chromedp.Run(s.browser, chromedp.Location())
 	if err != nil {
@@ -272,6 +268,12 @@ func (s *stream) start(errs chan<- error) error {
 		}
 	}()
 
+	return s.streamFrames(errs)
+}
+
+func (s *stream) streamFrames(errs chan<- error) error {
+	frames := chromedp.Events(s.browser, page.ScreencastFrame)
+
 	// Chromium can lose the last frame of a burst when acks are late, so every frame is acked at
 	// once and the rate is limited here. The slot only ever holds the newest frame.
 	latest := make(chan []byte, 1)
@@ -304,7 +306,7 @@ func (s *stream) start(errs chan<- error) error {
 	}()
 
 	quality := int64(jpegQuality)
-	_, err = chromedp.Call(s.browser, page.StartScreencast, page.StartScreencastParams{
+	_, err := chromedp.Call(s.browser, page.StartScreencast, page.StartScreencastParams{
 		Format: page.StartScreencastFormatJpeg, Quality: &quality, MaxWidth: pageWidth, MaxHeight: pageHeight,
 	})
 	return err
@@ -402,7 +404,7 @@ func (s *stream) mouse(m inputMessage) error {
 	params := input.DispatchMouseEventParams{X: m.X, Y: m.Y, Modifiers: m.Modifiers, Button: input.MouseButton(m.Button)}
 	switch m.Action {
 	case "down":
-		near := abs(m.X-s.lastX) <= doubleClickSlack && abs(m.Y-s.lastY) <= doubleClickSlack
+		near := math.Abs(m.X-s.lastX) <= doubleClickSlack && math.Abs(m.Y-s.lastY) <= doubleClickSlack
 		if near && time.Since(s.lastClick) < doubleClickWindow {
 			s.clicksInARow++
 		} else {
@@ -419,8 +421,6 @@ func (s *stream) mouse(m inputMessage) error {
 	_, err := chromedp.Call(s.browser, input.DispatchMouseEvent, params)
 	return err
 }
-
-func abs(v float64) float64 { return max(v, -v) }
 
 func (s *stream) key(m inputMessage) error {
 	command, allowed := keyAllowed(m)

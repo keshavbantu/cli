@@ -40,6 +40,7 @@ type PAMCredentials struct {
 	SSLRejectUnauthorized bool
 	SSLCertificate        string
 	Url                   string
+	AllowedHosts          []string
 	ServiceAccountToken   string
 	ServiceAccountName    string
 	Namespace             string
@@ -208,6 +209,7 @@ func (cm *CredentialsManager) GetPAMSessionCredentials(sessionId string, expiryT
 		SSLRejectUnauthorized: response.Credentials.SSLRejectUnauthorized,
 		SSLCertificate:        response.Credentials.SSLCertificate,
 		Url:                   response.Credentials.Url,
+		AllowedHosts:          response.Credentials.AllowedHosts,
 		ServiceAccountToken:   response.Credentials.ServiceAccountToken,
 		ServiceAccountName:    response.Credentials.ServiceAccountName,
 		Namespace:             response.Credentials.Namespace,

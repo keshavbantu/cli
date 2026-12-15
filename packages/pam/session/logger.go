@@ -34,6 +34,7 @@ const (
 	SessionEventInput  SessionEventType = "input"  // Data from user to server
 	SessionEventOutput SessionEventType = "output" // Data from server to user
 	SessionEventRDP    SessionEventType = "rdp"    // RDP tap event (see SessionChannelRDP)
+	SessionEventWeb    SessionEventType = "web"    // Web app event (see SessionChannelWeb)
 )
 
 // SessionChannelType represents the type of SSH channel
@@ -44,6 +45,7 @@ const (
 	SessionChannelExec  SessionChannelType = "exec"     // Single command execution
 	SessionChannelSFTP  SessionChannelType = "sftp"     // SFTP file transfer
 	SessionChannelRDP   SessionChannelType = "rdp"      // RDP frame/input tap; Data carries an RDP-specific JSON envelope
+	SessionChannelWeb   SessionChannelType = "web"      // Web app frame, input or navigation; Data carries a JSON envelope
 )
 
 // SessionEvent represents a single event in a recorded session (SSH or RDP).
@@ -302,12 +304,12 @@ func (sl *EncryptedSessionLogger) LogSessionEvent(event SessionEvent) error {
 		if event.ElapsedTime == 0 {
 			event.ElapsedTime = time.Since(sl.sessionStart).Seconds()
 		}
-		// RDP carries a structured JSON envelope (with base64-encoded PDU
+		// RDP and web apps carry a structured JSON envelope (with base64-encoded PDU
 		// bytes, scancodes, etc.) in Data, not free-form terminal text.
 		// Masking patterns are SSH-shaped regexes; running them over the
 		// envelope would corrupt valid recordings whenever a pattern
 		// happened to match a substring of the JSON or base64.
-		if event.ChannelType != SessionChannelRDP {
+		if event.ChannelType != SessionChannelRDP && event.ChannelType != SessionChannelWeb {
 			line := string(event.Data)
 			event.Data = sl.applyMasking(event.Data)
 			event.Command = sl.maskCommand(event.Command, line, string(event.Data))

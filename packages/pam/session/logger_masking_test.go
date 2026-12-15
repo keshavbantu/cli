@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -232,5 +233,28 @@ func TestSessionLoggerMasksCommands(t *testing.T) {
 				t.Errorf("command = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSessionLoggerLeavesWebAppEventsUnmasked(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	SetSessionRecordingPath(t.TempDir())
+	t.Cleanup(func() { SetSessionRecordingPath("") })
+	expires := time.Now().Add(time.Hour)
+	logger, err := NewSessionLogger("web-mask", key, expires, ResourceTypeWebApp, masking.New([]*regexp.Regexp{regexp.MustCompile("frame")}, true, nil, "web-mask"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(`{"type":"frame","payload":"AAAA"}`)
+	if err := logger.LogSessionEvent(SessionEvent{ChannelType: SessionChannelWeb, EventType: SessionEventWeb, Data: data}); err != nil {
+		t.Fatal(err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := os.ReadDir(GetSessionRecordingDir())
+	events, err := ReadEncryptedSessionEventsFromFile(files[0].Name(), key)
+	if err != nil || len(events) != 1 || string(events[0].Data) != string(data) {
+		t.Fatalf("got %v, %v", events, err)
 	}
 }

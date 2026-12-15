@@ -40,7 +40,8 @@ button,input,a{position:absolute;left:40px;width:160px;height:30px}</style>
 <a style="top:340px" href="/popup" target=_blank>popup</a><button style="top:380px" onclick="alert('hi');report('alerted')">alert</button>
 <a style="top:420px" href="/download">download</a><a style="top:460px" href="/busy">busy</a>
 <button style="top:500px" onclick="report(confirm('sure?')?'confirmed':'declined')">confirm</button>
-<button style="top:540px" onclick="rtc()">webrtc</button><div id=box></div>
+<button style="top:540px" onclick="rtc()">webrtc</button>
+<button style="top:580px" onclick="report('hung').then(()=>{for(;;);})">hang</button><div id=box></div>
 <script>let n=0;const report=(v)=>fetch('/report',{method:'POST',body:v});
 toggle.onclick=()=>{n++;box.style.background=n%%2?'rgb(0,0,255)':'rgb(255,0,0)';report('clicks='+n)};
 text.oninput=()=>report('text='+text.value);onscroll=()=>report('scroll='+scrollY);
@@ -520,6 +521,18 @@ func TestSession_EndsWithAReason(t *testing.T) {
 			t.Errorf("sent %d frames but recorded %d", sent, recorded)
 		}
 	})
+}
+
+func TestSession_StopsWhenTheTabClosesOnAHungPage(t *testing.T) {
+	app := newTestApp(t)
+	tab := openTab(t, app, nil)
+	tab.waitReady()
+	tab.click(100, 595)
+	tab.waitFor("the page to hang", func() bool { return app.reported("hung") })
+	time.Sleep(300 * time.Millisecond)
+	for range 5 {
+		tab.click(100, 55)
+	}
 }
 
 func TestSession_LeavesNothingBehind(t *testing.T) {

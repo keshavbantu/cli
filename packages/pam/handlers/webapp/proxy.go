@@ -27,6 +27,7 @@ const (
 	writeTimeout       = 20 * time.Second
 	doubleClickWindow  = 500 * time.Millisecond
 	doubleClickSlack   = 4
+	maxWaitingInputs   = 1024
 )
 
 type Config struct {
@@ -60,7 +61,9 @@ func (p *Proxy) HandleConnection(ctx context.Context, conn net.Conn) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	inputs := make(chan inputMessage)
+	// A hung page never finishes an input. Reading has to carry on regardless, or the tab closing
+	// would go unnoticed and the browser would be left running.
+	inputs := make(chan inputMessage, maxWaitingInputs)
 	go func() {
 		for {
 			message, err := readInput(conn)
@@ -70,7 +73,8 @@ func (p *Proxy) HandleConnection(ctx context.Context, conn net.Conn) error {
 			}
 			select {
 			case inputs <- message:
-			case <-ctx.Done():
+			default:
+				cancel(fail("The web app stopped responding.", errors.New("too many inputs are waiting")))
 				return
 			}
 		}

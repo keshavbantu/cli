@@ -50,6 +50,8 @@ type sessionError struct {
 func (e *sessionError) Error() string { return e.cause.Error() }
 func (e *sessionError) Unwrap() error { return e.cause }
 
+var errBrowserStopped = fail("The browser on the gateway stopped.", errors.New("chromium exited"))
+
 func fail(reason string, cause error) error { return &sessionError{reason: reason, cause: cause} }
 
 func (p *Proxy) HandleConnection(ctx context.Context, conn net.Conn) error {
@@ -142,7 +144,7 @@ func (p *Proxy) run(ctx context.Context, conn net.Conn, inputs <-chan inputMessa
 	errs := make(chan error, 4)
 	go func() {
 		<-browser.gone
-		errs <- fail("The browser on the gateway stopped.", errors.New("chromium exited"))
+		errs <- errBrowserStopped
 	}()
 	if err := s.start(errs); err != nil {
 		return err
@@ -154,6 +156,10 @@ func (p *Proxy) run(ctx context.Context, conn net.Conn, inputs <-chan inputMessa
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	case err := <-errs:
+		// Losing the browser also breaks whatever was using it, and that error can arrive first.
+		if browser.ctx.Err() != nil && ctx.Err() == nil {
+			return errBrowserStopped
+		}
 		return err
 	}
 }
@@ -167,6 +173,9 @@ func (p *Proxy) open(ctx context.Context) error {
 	}
 	if response != nil && response.Status >= 500 {
 		return fail("The gateway could not open this web app.", fmt.Errorf("web app answered with status %d", response.Status))
+	}
+	if p.config.Password == "" {
+		return nil
 	}
 	err = signIn(ctx, p.config.URL, p.config.Username, p.config.Password)
 	switch {

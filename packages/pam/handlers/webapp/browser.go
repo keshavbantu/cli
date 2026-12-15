@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/inspector"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
@@ -137,14 +139,34 @@ func (b *remoteBrowser) prepare() error {
 			WindowID: window.WindowID, Width: pageWidth, Height: pageHeight,
 		})
 	}
-	gone, err := chromedp.Detached(b.ctx)
+	detached, err := chromedp.Detached(b.ctx)
 	if err != nil {
 		return err
 	}
-	b.gone = gone
+	b.watch(detached, chromedp.Events(b.ctx, inspector.TargetCrashed))
 	go b.answerDialogs(chromedp.Events(b.ctx, page.JavascriptDialogOpening))
 	go b.foldPopups(chromedp.BrowserEvents(b.ctx, target.TargetCreated))
 	return nil
+}
+
+// Closing the page, the page crashing and the whole browser dying are each reported differently.
+func (b *remoteBrowser) watch(detached <-chan struct{}, crashes func(func(inspector.EventTargetCrashed, error) bool)) {
+	gone := make(chan struct{})
+	b.gone = gone
+	var once sync.Once
+	go func() {
+		for range crashes {
+			break
+		}
+		once.Do(func() { close(gone) })
+	}()
+	go func() {
+		select {
+		case <-detached:
+		case <-b.ctx.Done():
+		}
+		once.Do(func() { close(gone) })
+	}()
 }
 
 // A dialog blocks the page until it is answered and never shows up in the stream. Confirmations

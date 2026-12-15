@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -388,6 +389,12 @@ func TestSession_LogsInThenStreamsRecordsAndTakesInput(t *testing.T) {
 	}
 }
 
+func TestSession_OpensWithoutLoginWhenNoPasswordIsSaved(t *testing.T) {
+	app := newTestApp(t)
+	app.login = `<h1>Team wiki</h1>`
+	openTab(t, app, func(c *Config) { c.Password = "" }).waitReady()
+}
+
 func TestSession_CannotReachOtherSites(t *testing.T) {
 	for name, y := range map[string]int{"link": 235, "redirect": 275, "fetch": 315} {
 		t.Run(name, func(t *testing.T) {
@@ -524,5 +531,35 @@ func TestSession_LeavesNothingBehind(t *testing.T) {
 	two.done <- nil
 	if left, _ := os.ReadDir(temp); len(left) != 0 {
 		t.Errorf("left behind: %v", left)
+	}
+}
+
+func TestSession_EndsWhenChromiumCrashes(t *testing.T) {
+	for name, pattern := range map[string]string{"the browser": "", "only the page": "--type=renderer"} {
+		t.Run(name, func(t *testing.T) {
+			temp := t.TempDir()
+			t.Setenv("TMPDIR", temp)
+			tab := openTab(t, newTestApp(t), nil)
+			tab.waitReady()
+			pids, err := exec.Command("pgrep", "-f", "user-data-dir="+temp).Output()
+			if err != nil {
+				t.Skip("could not find the browser process")
+			}
+			main := strings.Fields(string(pids))[0]
+			if pattern == "" {
+				err = exec.Command("kill", "-9", main).Run()
+			} else {
+				err = exec.Command("pkill", "-9", "-P", main, "-f", "--", pattern).Run()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tab.waitEnded("stopped")
+			<-tab.done
+			tab.done <- nil
+			if left, _ := os.ReadDir(temp); len(left) != 0 {
+				t.Errorf("left behind: %v", left)
+			}
+		})
 	}
 }
